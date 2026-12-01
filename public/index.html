@@ -47,21 +47,27 @@
         </div>
       </div>
 
-      <!-- Navigation Tabs -->
+      <!-- Navigation Tabs (Desktop) -->
       <nav class="hidden md:flex items-center gap-1 bg-slate-100 p-1 rounded-xl">
-        <button id="tab-dashboard" onclick="switchTab('dashboard')" class="nav-tab px-4 py-1.5 rounded-lg font-semibold text-xs bg-white text-indigo-600 shadow-xs transition">
+        <button id="tab-dashboard" data-tab="dashboard" onclick="switchTab('dashboard')" class="nav-tab px-4 py-1.5 rounded-lg font-semibold text-xs bg-white text-indigo-600 shadow-xs transition">
           📊 Executive Dashboard
         </button>
-        <button id="tab-ledger" onclick="switchTab('ledger')" class="nav-tab px-4 py-1.5 rounded-lg font-medium text-xs text-slate-600 hover:text-slate-900 transition">
+        <button id="tab-ledger" data-tab="ledger" onclick="switchTab('ledger')" class="nav-tab px-4 py-1.5 rounded-lg font-medium text-xs text-slate-600 hover:text-slate-900 transition">
           📑 Master Ledger
         </button>
-        <button id="tab-sync" onclick="switchTab('sync')" class="nav-tab px-4 py-1.5 rounded-lg font-medium text-xs text-slate-600 hover:text-slate-900 transition">
+        <button id="tab-sync" data-tab="sync" onclick="switchTab('sync')" class="nav-tab px-4 py-1.5 rounded-lg font-medium text-xs text-slate-600 hover:text-slate-900 transition">
           🔄 Sheets & Sync
         </button>
       </nav>
 
       <!-- Action Buttons -->
-      <div class="flex items-center gap-2.5">
+      <div class="flex items-center gap-2">
+        <button id="headerSyncBtn" onclick="fetchFromCloud(false)" title="Sync live data from Google Sheets"
+                class="inline-flex items-center gap-1.5 px-2.5 sm:px-3 py-1.5 rounded-lg border border-emerald-200 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 font-semibold text-xs transition active:scale-95">
+          <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
+          <span class="hidden sm:inline">Sync</span>
+        </button>
+
         <a href="https://docs.google.com/spreadsheets/d/1zWKy_Zypr9Uday4VsqrqwSeQwTrAz5_X3Ijo8l9pJxw/edit#gid=1230991294" target="_blank"
            class="hidden sm:inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg border border-slate-200 text-slate-700 hover:bg-slate-50 font-medium text-xs transition">
           <span>Sheets</span>
@@ -69,9 +75,10 @@
         </a>
 
         <button onclick="openRecordModal()"
-                class="inline-flex items-center gap-2 px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-md shadow-indigo-200 transition active:scale-95">
+                class="inline-flex items-center gap-1.5 sm:gap-2 px-3 sm:px-3.5 py-2 rounded-xl bg-indigo-600 hover:bg-indigo-700 text-white font-semibold text-xs shadow-md shadow-indigo-200 transition active:scale-95">
           <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 4v16m8-8H4"/></svg>
-          <span>Record Data</span>
+          <span class="sm:hidden">Add</span>
+          <span class="hidden sm:inline">Record Data</span>
           <span class="hidden lg:inline text-[10px] bg-indigo-500/50 px-1.5 py-0.5 rounded font-mono">Ctrl+N</span>
         </button>
       </div>
@@ -79,7 +86,7 @@
   </header>
 
   <!-- Main Content Container -->
-  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-6">
+  <main class="flex-1 max-w-7xl w-full mx-auto px-4 sm:px-6 lg:px-8 py-5 pb-24 md:pb-6">
 
     <!-- ================= VIEW 1: EXECUTIVE DASHBOARD ================= -->
     <div id="panel-dashboard" class="view-panel space-y-6">
@@ -170,11 +177,15 @@
             </div>
 
             <!-- Chart Canvas Bars -->
-            <div id="chartBars" class="h-48 flex items-end justify-between gap-1.5 pt-4 border-b border-slate-100">
-              <!-- Populated by JS -->
-            </div>
-            <div id="chartLabels" class="flex justify-between pt-2">
-              <!-- Populated by JS -->
+            <div class="overflow-x-auto custom-scrollbar pb-1">
+              <div class="min-w-[420px]">
+                <div id="chartBars" class="h-48 flex items-end justify-between gap-1.5 pt-4 border-b border-slate-100">
+                  <!-- Populated by JS -->
+                </div>
+                <div id="chartLabels" class="flex justify-between pt-2">
+                  <!-- Populated by JS -->
+                </div>
+              </div>
             </div>
           </div>
 
@@ -242,7 +253,7 @@
           </select>
 
           <!-- Search Input -->
-          <div class="relative min-w-[220px]">
+          <div class="relative flex-1 min-w-[160px]">
             <input type="text" id="ledgerSearch" placeholder="Search notes, bills, dates..."
                    class="w-full bg-slate-50 border border-slate-200 text-slate-800 text-xs rounded-lg pl-8 pr-3 py-2 focus:ring-2 focus:ring-indigo-500 focus:outline-hidden" />
             <svg class="w-4 h-4 text-slate-400 absolute left-2.5 top-2.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z"/></svg>
@@ -292,20 +303,20 @@
     <div id="panel-sync" class="view-panel hidden space-y-6">
       
       <!-- Sheets Connection Status Card -->
-      <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs">
-        <div class="flex items-start justify-between">
+      <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs">
+        <div class="flex flex-col sm:flex-row sm:items-start justify-between gap-4">
           <div class="flex items-center gap-4">
-            <div class="w-12 h-12 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold text-2xl">
+            <div class="w-12 h-12 shrink-0 rounded-2xl bg-emerald-50 text-emerald-600 flex items-center justify-center font-bold text-2xl">
               📊
             </div>
-            <div>
+            <div class="min-w-0">
               <h3 class="font-bold text-base text-slate-900">Connected to Google Sheets</h3>
               <p class="text-xs text-slate-500 mt-0.5">Master File - Vendor Bills vs Payment</p>
-              <p class="text-[11px] font-mono text-slate-400 mt-1">Spreadsheet ID: 1zWKy_Zypr9Uday4VsqrqwSeQwTrAz5_X3Ijo8l9pJxw</p>
+              <p class="text-[11px] font-mono text-slate-400 mt-1 break-all">Spreadsheet ID: 1zWKy_Zypr9Uday4VsqrqwSeQwTrAz5_X3Ijo8l9pJxw</p>
             </div>
           </div>
           <a href="https://docs.google.com/spreadsheets/d/1zWKy_Zypr9Uday4VsqrqwSeQwTrAz5_X3Ijo8l9pJxw/edit#gid=1230991294" target="_blank"
-             class="px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition flex items-center gap-1.5">
+             class="px-4 py-2 rounded-xl bg-slate-900 text-white font-semibold text-xs hover:bg-slate-800 transition inline-flex items-center justify-center gap-1.5 shrink-0">
             <span>Open in Google Sheets ↗</span>
           </a>
         </div>
@@ -332,16 +343,16 @@
       </div>
 
       <!-- Live Google Sheets Webhook Cloud Sync Card -->
-      <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
-        <div class="flex items-center justify-between">
+      <div class="bg-white p-5 sm:p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
+        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
           <div>
-            <h3 class="font-bold text-sm text-slate-900 flex items-center gap-2">
+            <h3 class="font-bold text-sm text-slate-900 flex flex-wrap items-center gap-2">
               <span>☁️ Real-Time Cloud Persistence (Google Sheets Webhook)</span>
               <span class="px-2 py-0.5 rounded-full text-[10px] font-semibold bg-indigo-50 text-indigo-700 border border-indigo-200">Zero Data Loss</span>
             </h3>
-            <p class="text-xs text-slate-500 mt-1">Connect your Google Apps Script Web App URL so transactions automatically append to your Google Sheet in the cloud.</p>
+            <p class="text-xs text-slate-500 mt-1">Shared across desktop &amp; mobile browsers so every device pulls the same live Google Sheet data automatically.</p>
           </div>
-          <button onclick="fetchFromCloud()" class="px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold text-xs transition flex items-center gap-1.5">
+          <button onclick="fetchFromCloud(false)" class="w-full sm:w-auto px-3.5 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 font-semibold text-xs transition flex items-center justify-center gap-1.5 shrink-0">
             <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"/></svg>
             <span>Sync Live From Cloud</span>
           </button>
@@ -377,7 +388,7 @@
           <h3 class="font-bold text-sm text-slate-900">Data Backup & Portability</h3>
           <p class="text-xs text-slate-500">Safely backup your local records or restore from a previously exported JSON file.</p>
           
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-3">
             <button onclick="exportJSON()" class="px-4 py-2.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-semibold transition flex items-center gap-2">
               <svg class="w-4 h-4 text-slate-600" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 16v1a3 3 0 003 3h10a3 3 0 003-3v-1m-4-4l-4 4m0 0l-4-4m4 4V4"/></svg>
               <span>Download JSON Backup</span>
@@ -394,7 +405,7 @@
         <!-- Reset to Default -->
         <div class="bg-white p-6 rounded-2xl border border-slate-200 shadow-xs space-y-4">
           <h3 class="font-bold text-sm text-rose-600">Restore Initial Sheet Snapshot</h3>
-          <p class="text-xs text-slate-500">Resets the local database back to the 69 initial transactions from the Google Spreadsheet.</p>
+          <p class="text-xs text-slate-500">Resets the local browser cache back to the built-in Master File snapshot.</p>
           <button onclick="resetToDefault()" class="px-4 py-2.5 rounded-xl border border-rose-200 hover:bg-rose-50 text-rose-600 text-xs font-semibold transition">
             Reset to Google Sheet Snapshot
           </button>
@@ -530,11 +541,27 @@
     </div>
   </div>
 
+  <!-- Mobile Bottom Navigation Bar -->
+  <nav class="md:hidden fixed bottom-0 inset-x-0 z-40 bg-white/95 backdrop-blur-md border-t border-slate-200 px-2 py-1.5 shadow-lg flex items-center justify-around">
+    <button data-tab="dashboard" onclick="switchTab('dashboard')" class="mobile-nav-tab flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold text-indigo-600 bg-indigo-50 transition">
+      <span>📊</span>
+      <span>Dashboard</span>
+    </button>
+    <button data-tab="ledger" onclick="switchTab('ledger')" class="mobile-nav-tab flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium text-slate-500 transition">
+      <span>📑</span>
+      <span>Ledger</span>
+    </button>
+    <button data-tab="sync" onclick="switchTab('sync')" class="mobile-nav-tab flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium text-slate-500 transition">
+      <span>🔄</span>
+      <span>Sync</span>
+    </button>
+  </nav>
+
   <!-- Toast Notification Container -->
-  <div id="toast" style="display:none;" class="fixed bottom-5 right-5 z-50"></div>
+  <div id="toast" style="display:none;" class="fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto sm:right-5 z-50"></div>
 
   <!-- Scripts -->
-  <script src="data.js"></script>
-  <script src="app.js"></script>
+  <script src="data.js?v=20261202"></script>
+  <script src="app.js?v=20261202"></script>
 </body>
 </html>

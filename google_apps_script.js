@@ -34,11 +34,11 @@ function doGet(e) {
         const dueBalance = Number(row[5]) || 0;
         const notes = row[6] || "";
 
-        if (sNo !== "" && (billDr > 0 || paymentCr > 0 || dateBS !== "")) {
+        if (billDr > 0 || paymentCr > 0 || dateBS !== "" || dateAD !== "") {
           allTransactions.push({
             id: title + "-row-" + (idx + 2),
             rowNumber: idx + 2,
-            sNo: sNo,
+            sNo: sNo !== "" ? sNo : (idx + 1),
             vendor: title,
             dateBS: formatDate(dateBS),
             dateAD: formatDate(dateAD),
@@ -87,36 +87,37 @@ function doPost(e) {
 
     // --- ACTION: DELETE ---
     if (action === "delete") {
-      const lastRow = sheet.getLastRow();
-      let rowToDelete = -1;
-
-      // Match by rowNumber if provided
-      if (body.rowNumber && body.rowNumber <= lastRow && body.rowNumber >= 2) {
-        rowToDelete = body.rowNumber;
-      } else {
-        // Search by S/No or matching details
-        const data = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
-        for (let i = 0; i < data.length; i++) {
-          const r = data[i];
-          const matchesSNo = body.sNo && String(r[0]) === String(body.sNo);
-          const matchesVals = body.dateBS === formatDate(r[1]) && 
-                              Number(body.billDr || 0) === Number(r[3] || 0) && 
-                              Number(body.paymentCr || 0) === Number(r[4] || 0);
-
-          if (matchesSNo || matchesVals) {
-            rowToDelete = i + 2;
-            break;
-          }
-        }
-      }
+      const lastTxRow = getLastTransactionRow(sheet);
+      let rowToDelete = findMatchingRow(sheet, lastTxRow, body);
 
       if (rowToDelete !== -1) {
-        sheet.deleteRow(rowToDelete);
+        // Delete only columns A:G so summary boxes in I:L remain untouched
+        sheet.getRange(rowToDelete, 1, 1, 7).deleteCells(SpreadsheetApp.Dimension.ROWS);
         recalculateSheet(sheet);
         return createResponse(true, "Row " + rowToDelete + " deleted from " + vendor + ".");
       } else {
         return createResponse(false, "Could not find matching transaction row to delete in " + vendor + ".");
       }
+    }
+
+    // --- ACTION: EDIT ---
+    if (action === "edit") {
+      const lastTxRow = getLastTransactionRow(sheet);
+      const rowToEdit = findMatchingRow(sheet, lastTxRow, body);
+      if (rowToEdit === -1) {
+        return createResponse(false, "Could not find matching transaction row to edit in " + vendor + ".");
+      }
+
+      const dateBS = body.dateBS || "";
+      const dateAD = body.dateAD || "";
+      const billDr = body.billDr ? Number(body.billDr) : "";
+      const paymentCr = body.paymentCr ? Number(body.paymentCr) : "";
+      const notes = body.notes || "";
+
+      sheet.getRange(rowToEdit, 2, 1, 4).setValues([[dateBS, dateAD, billDr, paymentCr]]);
+      sheet.getRange(rowToEdit, 7).setValue(notes);
+      recalculateSheet(sheet);
+      return createResponse(true, "Row " + rowToEdit + " updated in " + vendor + ".");
     }
 
     // --- ACTION: ADD ---
@@ -127,20 +128,21 @@ function doPost(e) {
       const paymentCr = body.paymentCr ? Number(body.paymentCr) : "";
       const notes = body.notes || "";
 
-      const lastRow = sheet.getLastRow();
-      let nextSNo = 1;
+      const lastTxRow = getLastTransactionRow(sheet);
+      const insertRow = lastTxRow + 1;
+      let nextSNo = insertRow - 1;
       let prevDue = 0;
 
-      if (lastRow >= 2) {
-        const prevData = sheet.getRange(lastRow, 1, 1, 6).getValues()[0];
-        nextSNo = (Number(prevData[0]) || 0) + 1;
+      if (lastTxRow >= 2) {
+        const prevData = sheet.getRange(lastTxRow, 1, 1, 6).getValues()[0];
+        nextSNo = (Number(prevData[0]) || (lastTxRow - 1)) + 1;
         prevDue = Number(prevData[5]) || 0;
       }
 
       const newDue = prevDue + (Number(billDr) || 0) - (Number(paymentCr) || 0);
-      sheet.appendRow([nextSNo, dateBS, dateAD, billDr, paymentCr, newDue, notes]);
+      sheet.getRange(insertRow, 1, 1, 7).setValues([[nextSNo, dateBS, dateAD, billDr, paymentCr, newDue, notes]]);
 
-      return createResponse(true, "Appended to " + vendor + " at row " + (lastRow + 1), { newDueBalance: newDue });
+      return createResponse(true, "Appended to " + vendor + " at row " + insertRow, { newDueBalance: newDue, rowNumber: insertRow });
     }
 
     return createResponse(false, "Unknown action: " + action);
@@ -150,12 +152,47 @@ function doPost(e) {
   }
 }
 
-// Recalculate S/No and running Due Balance after a deletion
-function recalculateSheet(sheet) {
+function getLastTransactionRow(sheet) {
   const lastRow = sheet.getLastRow();
-  if (lastRow < 2) return;
+  if (lastRow < 2) return 1;
+  const values = sheet.getRange(2, 1, lastRow - 1, 7).getValues();
+  for (let i = values.length - 1; i >= 0; i--) {
+    const r = values[i];
+    const hasDate = formatDate(r[1]) !== "" || formatDate(r[2]) !== "";
+    const hasAmt = (Number(r[3]) || 0) > 0 || (Number(r[4]) || 0) > 0;
+    const hasNotes = String(r[6] || "").trim() !== "";
+    if (hasDate || hasAmt || hasNotes) {
+      return i + 2;
+    }
+  }
+  return 1;
+}
 
-  const numRows = lastRow - 1;
+function findMatchingRow(sheet, lastTxRow, body) {
+  if (lastTxRow < 2) return -1;
+  if (body.rowNumber && body.rowNumber <= lastTxRow && body.rowNumber >= 2) {
+    return Number(body.rowNumber);
+  }
+  const data = sheet.getRange(2, 1, lastTxRow - 1, 7).getValues();
+  for (let i = 0; i < data.length; i++) {
+    const r = data[i];
+    const matchesSNo = body.sNo && String(r[0]) === String(body.sNo);
+    const matchesVals = body.dateBS === formatDate(r[1]) &&
+      Number(body.billDr || 0) === Number(r[3] || 0) &&
+      Number(body.paymentCr || 0) === Number(r[4] || 0);
+    if (matchesSNo || matchesVals) {
+      return i + 2;
+    }
+  }
+  return -1;
+}
+
+// Recalculate S/No and running Due Balance only across populated transaction rows
+function recalculateSheet(sheet) {
+  const lastTxRow = getLastTransactionRow(sheet);
+  if (lastTxRow < 2) return;
+
+  const numRows = lastTxRow - 1;
   const range = sheet.getRange(2, 1, numRows, 7);
   const values = range.getValues();
 

@@ -3,6 +3,8 @@
 // --- STATE MANAGEMENT ---
 const STORAGE_KEY = 'vendor_ledger_pro_v1';
 const API_URL_KEY = 'vendor_ledger_api_url';
+const INITIAL_DATA_VERSION = '2026-12-02-v2';
+const DEFAULT_CLOUD_API_URL = 'https://script.google.com/macros/s/AKfycbxcbcAZkkyUObcOcYZKafZLCPiYrhskFxtFvIDebzUJ4c1ztv0rG4-ODCuw0ZANTJGV/exec';
 
 let state = {
   vendors: [],
@@ -12,56 +14,85 @@ let state = {
   searchQuery: '',
   typeFilter: 'all',
   dateSort: 'desc', // 'desc' or 'asc'
-  editingTxId: null
+  editingTxId: null,
+  lastCloudSync: null,
+  hasLocalChanges: false,
+  cloudError: null,
+  isSyncing: false
 };
 
 // Cloud API Helpers
 function getCloudApiUrl() {
-  return localStorage.getItem(API_URL_KEY) || '';
+  const saved = localStorage.getItem(API_URL_KEY);
+  if (saved === '__DISABLED__') return '';
+  return saved || DEFAULT_CLOUD_API_URL;
 }
 
 function setCloudApiUrl(url) {
-  if (url) {
+  if (url && url.trim()) {
     url = url.trim();
     if (url.includes('/edit') || url.includes('/home')) {
       alert("⚠️ Warning: You pasted the Apps Script editor URL (/edit).\nPlease deploy it as a Web App (Deploy > New deployment > Web app) and paste the URL ending in /exec.");
     }
     localStorage.setItem(API_URL_KEY, url);
+    state.cloudError = null;
     showToast("Google Sheets Webhook URL saved!");
+    updateSyncBadge();
+    fetchFromCloud(false);
   } else {
-    localStorage.removeItem(API_URL_KEY);
+    localStorage.setItem(API_URL_KEY, '__DISABLED__');
+    state.cloudError = null;
     showToast("Cloud sync disabled (local mode).", "info");
+    updateSyncBadge();
   }
-  updateSyncBadge();
 }
 
-async function fetchFromCloud() {
+async function fetchFromCloud(silent = false) {
   const url = getCloudApiUrl();
   if (!url) {
-    alert("Please enter and save your Google Sheets Web App URL first.");
-    return;
+    if (!silent) alert("Please enter and save your Google Sheets Web App URL first.");
+    return false;
   }
   if (url.includes('/edit') || url.includes('/home')) {
-    alert("The saved URL appears to be the Apps Script editor link. Please use the deployed Web App URL ending in /exec.");
-    return;
+    if (!silent) alert("The saved URL appears to be the Apps Script editor link. Please use the deployed Web App URL ending in /exec.");
+    return false;
   }
-  showToast("Fetching live data from Google Sheets...", "info");
+  if (state.isSyncing) return false;
+  state.isSyncing = true;
+  updateSyncBadge();
+  if (!silent) showToast("Fetching live data from Google Sheets...", "info");
+
   try {
-    const res = await fetch(url);
+    const res = await fetch(url, { cache: 'no-store' });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (data.success && data.transactions) {
+    if (data.success && Array.isArray(data.transactions)) {
       state.transactions = data.transactions;
       if (data.vendors && data.vendors.length > 0) {
         state.vendors = data.vendors;
       }
+      state.lastCloudSync = new Date().toISOString();
+      state.hasLocalChanges = false;
+      state.cloudError = null;
       saveState();
       renderAll();
-      showToast(`Synced ${data.transactions.length} transactions from Google Sheets!`);
+      if (!silent) {
+        showToast(`Synced ${data.transactions.length} transactions across ${state.vendors.length} vendors!`);
+      }
+      return true;
     } else {
-      alert("Error from Google Sheets: " + (data.error || "Unknown response"));
+      throw new Error(data.error || "Unknown response from Google Sheets");
     }
   } catch (err) {
-    alert("Could not connect to Google Sheets Webhook: " + err.message + "\n\nTroubleshooting Steps:\n1. Ensure 'Who has access' was set to 'Anyone' in your Apps Script deployment.\n2. Ensure your Web App URL ends in '/exec'.\n3. In Google Sheet, go to Deploy > Manage deployments and verify the active version.");
+    state.cloudError = err.message || 'Failed to fetch';
+    updateSyncBadge();
+    if (!silent) {
+      alert("Could not connect to Google Sheets Webhook: " + err.message + "\n\nTroubleshooting Steps:\n1. In Google Sheets click Extensions > Apps Script.\n2. Click Deploy > Manage deployments > Edit (pencil icon).\n3. Set 'Who has access' to 'Anyone' and click Deploy.\n4. Copy the /exec URL into Sheets & Sync if it changed.");
+    }
+    return false;
+  } finally {
+    state.isSyncing = false;
+    updateSyncBadge();
   }
 }
 
@@ -79,6 +110,24 @@ async function postToCloud(tx) {
     return result.success;
   } catch (e) {
     console.warn("Could not post to cloud:", e);
+    return false;
+  }
+}
+
+async function editInCloud(tx) {
+  const url = getCloudApiUrl();
+  if (!url) return false;
+  try {
+    const payload = Object.assign({ action: 'edit' }, tx);
+    const res = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'text/plain' },
+      body: JSON.stringify(payload)
+    });
+    const result = await res.json();
+    return result.success;
+  } catch (e) {
+    console.warn("Could not edit in cloud:", e);
     return false;
   }
 }
@@ -114,8 +163,15 @@ function initData() {
   if (saved) {
     try {
       const parsed = JSON.parse(saved);
+      const isOutdatedSeed = !parsed.lastCloudSync && !parsed.hasLocalChanges && parsed.seedVersion !== INITIAL_DATA_VERSION;
+      if (isOutdatedSeed && typeof INITIAL_DATA !== 'undefined') {
+        loadInitialSeed();
+        return;
+      }
       state.vendors = parsed.vendors || [];
       state.transactions = parsed.transactions || [];
+      state.lastCloudSync = parsed.lastCloudSync || null;
+      state.hasLocalChanges = Boolean(parsed.hasLocalChanges);
     } catch (e) {
       console.error('Failed to parse saved state, loading initial seed data', e);
       loadInitialSeed();
@@ -129,12 +185,17 @@ function loadInitialSeed() {
   if (typeof INITIAL_DATA !== 'undefined') {
     state.vendors = JSON.parse(JSON.stringify(INITIAL_DATA.vendors || []));
     state.transactions = JSON.parse(JSON.stringify(INITIAL_DATA.transactions || []));
+    state.lastCloudSync = null;
+    state.hasLocalChanges = false;
     saveState();
   }
 }
 
 function saveState() {
   localStorage.setItem(STORAGE_KEY, JSON.stringify({
+    seedVersion: INITIAL_DATA_VERSION,
+    lastCloudSync: state.lastCloudSync,
+    hasLocalChanges: state.hasLocalChanges,
     vendors: state.vendors,
     transactions: state.transactions
   }));
@@ -142,10 +203,11 @@ function saveState() {
 }
 
 function resetToDefault() {
-  if (confirm("Are you sure you want to reset all data back to the original Google Sheet values? Any locally added transactions will be lost unless exported.")) {
+  if (confirm("Are you sure you want to reset local cache back to the built-in Master File snapshot? Any unsynced local changes will be replaced.")) {
     loadInitialSeed();
     renderAll();
-    showToast("Data restored to Google Sheet initial values.", "info");
+    showToast("Data restored to Master File snapshot.", "info");
+    fetchFromCloud(true);
   }
 }
 
@@ -324,7 +386,7 @@ function showToast(message, type = 'success') {
   const toast = document.getElementById('toast');
   if (!toast) return;
   toast.textContent = message;
-  toast.className = `fixed bottom-5 right-5 z-50 px-4 py-2.5 rounded-lg shadow-xl font-medium text-xs text-white transition-all transform duration-300 ${
+  toast.className = `fixed bottom-20 md:bottom-5 right-4 left-4 sm:left-auto sm:right-5 z-50 px-4 py-2.5 rounded-lg shadow-xl font-medium text-xs text-white transition-all transform duration-300 ${
     type === 'error' ? 'bg-rose-600' : (type === 'info' ? 'bg-indigo-600' : 'bg-emerald-600')
   }`;
   toast.style.display = 'block';
@@ -337,10 +399,28 @@ function showToast(message, type = 'success') {
 
 function updateSyncBadge() {
   const badge = document.getElementById('syncStatusBadge');
+  const headerBtn = document.getElementById('headerSyncBtn');
   const apiUrl = getCloudApiUrl();
+
+  if (headerBtn) {
+    const svg = headerBtn.querySelector('svg');
+    if (svg) svg.classList.toggle('animate-spin', Boolean(state.isSyncing));
+  }
+
   if (badge) {
-    if (apiUrl) {
-      badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ☁️ Cloud Synced (${state.transactions.length} Records)`;
+    badge.onclick = null;
+    if (state.isSyncing) {
+      badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-indigo-500 animate-ping"></span> Syncing Google Sheets...`;
+      badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-indigo-50 text-indigo-700 font-medium text-xs border border-indigo-200";
+    } else if (apiUrl && state.lastCloudSync) {
+      badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span> ☁️ Live Synced (${state.transactions.length} Records)`;
+      badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-medium text-xs border border-emerald-200";
+    } else if (apiUrl && state.cloudError) {
+      badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-amber-500"></span> ⚠️ Snapshot (${state.transactions.length}) • Enable 'Anyone' Access`;
+      badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-amber-50 text-amber-800 font-medium text-xs border border-amber-200 cursor-pointer";
+      badge.onclick = () => switchTab('sync');
+    } else if (apiUrl) {
+      badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-emerald-500"></span> ☁️ Cloud Ready (${state.transactions.length} Records)`;
       badge.className = "inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full bg-emerald-50 text-emerald-700 font-medium text-xs border border-emerald-200";
     } else {
       badge.innerHTML = `<span class="w-2 h-2 rounded-full bg-slate-400"></span> 💾 Local Mode (${state.transactions.length} Records)`;
@@ -366,7 +446,7 @@ function renderDashboard() {
   document.getElementById('dashTxCount').textContent = `${v.count} Transactions`;
 
   // Subtitles
-  const selName = state.selectedVendor === 'all' ? 'All 5 Vendor Accounts' : state.selectedVendor;
+  const selName = state.selectedVendor === 'all' ? `All ${state.vendors.length} Vendor Accounts` : state.selectedVendor;
   document.getElementById('dashBilledSub').textContent = `Invoiced for ${selName}`;
   document.getElementById('dashPaidSub').textContent = `Settlements released`;
   document.getElementById('dashDueSub').textContent = v.due > 0 ? 'Pending Payment Balance' : 'Account Settled';
@@ -437,35 +517,35 @@ function renderVendorCards() {
     const card = document.createElement('div');
     card.className = `p-3 rounded-xl border transition-all cursor-pointer ${
       isSelected
-        ? 'bg-indigo-50 border-indigo-400 dark:bg-indigo-950/40 dark:border-indigo-500 shadow-sm'
-        : 'bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300'
+        ? 'bg-indigo-50 border-indigo-400 shadow-sm'
+        : 'bg-white border-slate-200 hover:border-slate-300'
     }`;
     card.onclick = () => {
       setVendorFilter(isSelected ? 'all' : v.name);
     };
 
     const statusBadge = stat.due === 0 && stat.billed > 0
-      ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800 dark:bg-emerald-950 dark:text-emerald-300">Settled</span>'
+      ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-emerald-100 text-emerald-800">Settled</span>'
       : (stat.billed === 0
-        ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600 dark:bg-slate-800 dark:text-slate-400">Template</span>'
-        : '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800 dark:bg-amber-950 dark:text-amber-300">Due Pending</span>');
+        ? '<span class="px-1.5 py-0.5 rounded text-[10px] font-medium bg-slate-100 text-slate-600">Template</span>'
+        : '<span class="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-amber-100 text-amber-800">Due Pending</span>');
 
     card.innerHTML = `
       <div class="flex items-center justify-between mb-1.5">
-        <span class="font-semibold text-xs text-slate-800 dark:text-slate-100 truncate">${v.name}</span>
+        <span class="font-semibold text-xs text-slate-800 truncate">${v.name}</span>
         ${statusBadge}
       </div>
       <div class="grid grid-cols-2 gap-1 text-[11px] mb-2">
         <div>
           <span class="text-slate-400 text-[10px]">Billed:</span>
-          <div class="font-medium text-slate-700 dark:text-slate-200">NPR ${formatNPR(stat.billed)}</div>
+          <div class="font-medium text-slate-700">NPR ${formatNPR(stat.billed)}</div>
         </div>
         <div>
           <span class="text-slate-400 text-[10px]">Balance Due:</span>
-          <div class="font-bold ${stat.due > 0 ? 'text-rose-600 dark:text-rose-400' : 'text-slate-500'}">NPR ${formatNPR(stat.due)}</div>
+          <div class="font-bold ${stat.due > 0 ? 'text-rose-600' : 'text-slate-500'}">NPR ${formatNPR(stat.due)}</div>
         </div>
       </div>
-      <div class="w-full bg-slate-100 dark:bg-slate-800 h-1.5 rounded-full overflow-hidden mb-1">
+      <div class="w-full bg-slate-100 h-1.5 rounded-full overflow-hidden mb-1">
         <div class="bg-indigo-500 h-full rounded-full transition-all" style="width: ${Math.min(100, pct)}%"></div>
       </div>
       <div class="flex items-center justify-between text-[10px] text-slate-400">
@@ -482,7 +562,10 @@ function renderRecentActivity() {
   if (!container) return;
   container.innerHTML = '';
 
-  const recent = [...state.transactions].reverse().slice(0, 6);
+  const recent = [...state.transactions]
+    .filter(t => (Number(t.billDr) || 0) > 0 || (Number(t.paymentCr) || 0) > 0)
+    .sort((a, b) => (b.dateBS || b.dateAD || '').localeCompare(a.dateBS || a.dateAD || ''))
+    .slice(0, 6);
   if (recent.length === 0) {
     container.innerHTML = '<div class="text-slate-400 text-xs py-3 text-center">No recent transactions recorded.</div>';
     return;
@@ -491,24 +574,24 @@ function renderRecentActivity() {
   recent.forEach(t => {
     const isBill = (Number(t.billDr) || 0) > 0;
     const item = document.createElement('div');
-    item.className = 'flex items-center justify-between py-2 border-b border-slate-100 dark:border-slate-800/80 last:border-0';
+    item.className = 'flex items-center justify-between py-2 border-b border-slate-100 last:border-0';
     item.innerHTML = `
       <div class="flex items-center gap-2.5">
         <span class="w-7 h-7 rounded-lg flex items-center justify-center font-bold text-xs ${
-          isBill ? 'bg-indigo-50 text-indigo-600 dark:bg-indigo-950 dark:text-indigo-300' : 'bg-emerald-50 text-emerald-600 dark:bg-emerald-950 dark:text-emerald-300'
+          isBill ? 'bg-indigo-50 text-indigo-600' : 'bg-emerald-50 text-emerald-600'
         }">
           ${isBill ? 'Dr' : 'Cr'}
         </span>
         <div>
-          <div class="font-medium text-xs text-slate-800 dark:text-slate-100 flex items-center gap-1.5">
+          <div class="font-medium text-xs text-slate-800 flex items-center gap-1.5">
             <span>${t.vendor}</span>
-            <span class="text-[10px] text-slate-400 font-mono">${t.dateBS}</span>
+            <span class="text-[10px] text-slate-400 font-mono">${t.dateBS || t.dateAD || '-'}</span>
           </div>
-          <div class="text-[10px] text-slate-400 truncate max-w-[200px]">${t.notes || (isBill ? 'Invoice Bill' : 'Settlement Payment')}</div>
+          <div class="text-[10px] text-slate-400 truncate max-w-[180px] sm:max-w-[200px]">${t.notes || (isBill ? 'Invoice Bill' : 'Settlement Payment')}</div>
         </div>
       </div>
       <div class="text-right">
-        <div class="font-bold text-xs font-mono ${isBill ? 'text-indigo-600 dark:text-indigo-400' : 'text-emerald-600 dark:text-emerald-400'}">
+        <div class="font-bold text-xs font-mono ${isBill ? 'text-indigo-600' : 'text-emerald-600'}">
           NPR ${formatNPR(isBill ? t.billDr : t.paymentCr)}
         </div>
         <div class="text-[9px] text-slate-400">Bal: NPR ${formatNPR(t.dueBalance)}</div>
@@ -567,27 +650,27 @@ function renderLedger() {
     const b = Number(t.billDr) || 0;
     const p = Number(t.paymentCr) || 0;
     const tr = document.createElement('tr');
-    tr.className = 'border-b border-slate-100 dark:border-slate-800/60 hover:bg-slate-50 dark:hover:bg-slate-800/40 text-xs transition';
+    tr.className = 'border-b border-slate-100 hover:bg-slate-50 text-xs transition';
     tr.innerHTML = `
       <td class="py-2.5 px-3 text-slate-400 font-mono text-[11px]">${idx + 1}</td>
-      <td class="py-2.5 px-3 font-semibold text-slate-800 dark:text-slate-100">${t.vendor}</td>
-      <td class="py-2.5 px-3 font-mono text-[11px] text-slate-600 dark:text-slate-300">${t.dateBS || '-'}</td>
-      <td class="py-2.5 px-3 font-mono text-[11px] text-slate-400">${t.dateAD || '-'}</td>
-      <td class="py-2.5 px-3 text-right font-mono font-medium ${b > 0 ? 'text-indigo-600 dark:text-indigo-400' : 'text-slate-300 dark:text-slate-600'}">
+      <td class="py-2.5 px-3 font-semibold text-slate-800 whitespace-nowrap">${t.vendor}</td>
+      <td class="py-2.5 px-3 font-mono text-[11px] text-slate-600 whitespace-nowrap">${t.dateBS || '-'}</td>
+      <td class="py-2.5 px-3 font-mono text-[11px] text-slate-400 whitespace-nowrap">${t.dateAD || '-'}</td>
+      <td class="py-2.5 px-3 text-right font-mono font-medium whitespace-nowrap ${b > 0 ? 'text-indigo-600' : 'text-slate-300'}">
         ${b > 0 ? formatNPR(b) : '-'}
       </td>
-      <td class="py-2.5 px-3 text-right font-mono font-medium ${p > 0 ? 'text-emerald-600 dark:text-emerald-400' : 'text-slate-300 dark:text-slate-600'}">
+      <td class="py-2.5 px-3 text-right font-mono font-medium whitespace-nowrap ${p > 0 ? 'text-emerald-600' : 'text-slate-300'}">
         ${p > 0 ? formatNPR(p) : '-'}
       </td>
-      <td class="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 dark:text-slate-200">
+      <td class="py-2.5 px-3 text-right font-mono font-semibold text-slate-700 whitespace-nowrap">
         ${formatNPR(t.dueBalance)}
       </td>
       <td class="py-2.5 px-3 text-slate-500 text-[11px] max-w-xs truncate">${t.notes || '-'}</td>
       <td class="py-2.5 px-3 text-right whitespace-nowrap">
-        <button onclick="editTransaction('${t.id}')" class="text-indigo-500 hover:text-indigo-600 p-1 rounded hover:bg-indigo-50 dark:hover:bg-indigo-950 mr-1" title="Edit">
+        <button onclick="editTransaction('${t.id}')" class="text-indigo-500 hover:text-indigo-600 p-1 rounded hover:bg-indigo-50 mr-1" title="Edit">
           ✏️
         </button>
-        <button onclick="deleteTransaction('${t.id}')" class="text-rose-500 hover:text-rose-600 p-1 rounded hover:bg-rose-50 dark:hover:bg-rose-950" title="Delete">
+        <button onclick="deleteTransaction('${t.id}')" class="text-rose-500 hover:text-rose-600 p-1 rounded hover:bg-rose-50" title="Delete">
           🗑️
         </button>
       </td>
@@ -691,17 +774,17 @@ function setFormType(type) {
   const partialRow = document.getElementById('partialPaidRow');
 
   [btnBill, btnPay, btnBoth].forEach(b => {
-    b.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-slate-200 dark:border-slate-700 bg-white dark:bg-slate-800 text-slate-600 dark:text-slate-300';
+    b.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-slate-200 bg-white text-slate-600';
   });
 
   if (type === 'BILL') {
-    btnBill.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-indigo-500 bg-indigo-50 dark:bg-indigo-950/60 text-indigo-600 dark:text-indigo-300 shadow-sm';
+    btnBill.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-indigo-500 bg-indigo-50 text-indigo-600 shadow-sm';
     partialRow.classList.add('hidden');
   } else if (type === 'PAYMENT') {
-    btnPay.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-emerald-500 bg-emerald-50 dark:bg-emerald-950/60 text-emerald-600 dark:text-emerald-300 shadow-sm';
+    btnPay.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-emerald-500 bg-emerald-50 text-emerald-600 shadow-sm';
     partialRow.classList.add('hidden');
   } else if (type === 'BOTH') {
-    btnBoth.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-purple-500 bg-purple-50 dark:bg-purple-950/60 text-purple-600 dark:text-purple-300 shadow-sm';
+    btnBoth.className = 'flex-1 py-2 text-xs font-semibold rounded-lg border border-purple-500 bg-purple-50 text-purple-600 shadow-sm';
     partialRow.classList.remove('hidden');
   }
 
@@ -775,18 +858,33 @@ function handleSaveTransaction(e) {
     // Edit existing
     const idx = state.transactions.findIndex(t => t.id === state.editingTxId);
     if (idx !== -1) {
-      state.transactions[idx] = {
+      const updatedTx = {
         ...state.transactions[idx],
         vendor: vendorName,
         dateBS,
         dateAD,
+        type,
         billDr,
         paymentCr,
         amount: amt,
         dueBalance: newDue,
         notes
       };
-      showToast("Transaction updated successfully!");
+      state.transactions[idx] = updatedTx;
+      state.hasLocalChanges = true;
+      showToast("Transaction updated locally!");
+
+      if (getCloudApiUrl()) {
+        showToast("Updating record in Google Sheets...", "info");
+        editInCloud(updatedTx).then(ok => {
+          if (ok) {
+            showToast("✓ Successfully updated in Google Sheet!");
+            fetchFromCloud(true);
+          } else {
+            showToast("Updated locally (cloud edit failed - check webhook).", "error");
+          }
+        });
+      }
     }
   } else {
     // Add new
@@ -804,6 +902,7 @@ function handleSaveTransaction(e) {
       source: 'web_entry'
     };
     state.transactions.push(newTx);
+    state.hasLocalChanges = true;
     showToast(`Recorded ${type === 'BILL' ? 'Bill' : 'Payment'} for ${vendorName}!`);
 
     // Live Cloud Sync to Google Sheets if API URL is set
@@ -812,8 +911,9 @@ function handleSaveTransaction(e) {
       postToCloud(newTx).then(ok => {
         if (ok) {
           showToast("✓ Successfully appended to Google Sheet in cloud!");
+          fetchFromCloud(true);
         } else {
-          showToast("Saved locally (cloud sync retry scheduled)", "info");
+          showToast("Saved locally (cloud sync failed - check webhook).", "error");
         }
       });
     }
@@ -860,6 +960,7 @@ function deleteTransaction(id) {
 
   if (confirm(`Are you sure you want to delete this record for ${targetTx.vendor}?`)) {
     state.transactions = state.transactions.filter(t => t.id !== id);
+    state.hasLocalChanges = true;
     saveState();
     renderAll();
     showToast("Transaction deleted locally.", "info");
@@ -869,6 +970,7 @@ function deleteTransaction(id) {
       deleteFromCloud(targetTx).then(ok => {
         if (ok) {
           showToast("✓ Row deleted from Google Sheet!");
+          fetchFromCloud(true);
         } else {
           showToast("Could not delete from Google Sheet (check webhook).", "error");
         }
@@ -957,25 +1059,43 @@ function importJSON(input) {
 function switchTab(tabName) {
   state.activeTab = tabName;
   document.querySelectorAll('.view-panel').forEach(p => p.classList.add('hidden'));
+
   document.querySelectorAll('.nav-tab').forEach(t => {
-    t.className = 'nav-tab px-3 py-1.5 rounded-lg font-medium text-xs text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white transition';
+    const isActive = t.dataset.tab === tabName || t.id === `tab-${tabName}`;
+    t.className = isActive
+      ? 'nav-tab px-4 py-1.5 rounded-lg font-semibold text-xs bg-white text-indigo-600 shadow-xs transition'
+      : 'nav-tab px-4 py-1.5 rounded-lg font-medium text-xs text-slate-600 hover:text-slate-900 transition';
+  });
+
+  document.querySelectorAll('.mobile-nav-tab').forEach(t => {
+    const isActive = t.dataset.tab === tabName;
+    t.className = isActive
+      ? 'mobile-nav-tab flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-semibold text-indigo-600 bg-indigo-50 transition'
+      : 'mobile-nav-tab flex-1 flex flex-col items-center justify-center py-1 rounded-xl text-[11px] font-medium text-slate-500 transition';
   });
 
   const targetPanel = document.getElementById(`panel-${tabName}`);
-  const targetTab = document.getElementById(`tab-${tabName}`);
   if (targetPanel) targetPanel.classList.remove('hidden');
-  if (targetTab) {
-    targetTab.className = 'nav-tab px-3 py-1.5 rounded-lg font-semibold text-xs bg-indigo-50 dark:bg-indigo-950 text-indigo-600 dark:text-indigo-400 transition';
-  }
 
   if (tabName === 'ledger') renderLedger();
   if (tabName === 'dashboard') renderDashboard();
+  window.scrollTo({ top: 0, behavior: 'smooth' });
 }
 
 // Setup Event Listeners on load
 window.addEventListener('DOMContentLoaded', () => {
   initData();
   renderAll();
+  fetchFromCloud(true);
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      const last = state.lastCloudSync ? new Date(state.lastCloudSync).getTime() : 0;
+      if (Date.now() - last > 30000) {
+        fetchFromCloud(true);
+      }
+    }
+  });
 
   // Date Auto-Sync Listeners
   const bsInput = document.getElementById('formDateBS');
